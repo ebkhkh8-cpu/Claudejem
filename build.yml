@@ -1,0 +1,227 @@
+name: Build ClaudeJem APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/claudejem app/src/main/res/xml
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'ClaudeJem'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.claudejem'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.claudejem'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <queries>
+                  <package android:name="com.google.android.apps.bard" />
+                  <package android:name="com.openai.chatgpt" />
+                  <package android:name="com.deepseek.chat" />
+                  <package android:name="com.anthropic.claude" />
+              </queries>
+              <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="ClaudeJem" android:allowBackup="false">
+                  <activity android:name=".ChatActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".PetOverlayService" android:exported="false" />
+                  <service android:name=".AiAccessibilityService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewTextChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:notificationTimeout="250"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="false"
+              android:description="ClaudeJem can enter a prompt into a selected AI app and attempt to read its visible reply."
+              android:packageNames="com.google.android.apps.bard,com.openai.chatgpt,com.deepseek.chat,com.anthropic.claude" />
+          EOF
+          cat > app/src/main/java/com/claudejem/MainActivity.java <<'EOF'
+          package com.claudejem;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              private TextView status;
+              private void refresh() {
+                  boolean overlay = Settings.canDrawOverlays(this);
+                  status.setText("Оверлей: " + (overlay ? "разрешён" : "нужно разрешить") +
+                      "\nАвтоматизация ИИ: включается в Спец. возможности Android.\n\n" +
+                      "Важно: PiP зависит от поддержки каждого приложения ИИ. ClaudeJem не может принудительно перевести чужое приложение в PiP.");
+              }
+              @Override public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(24,24,24,24); root.setGravity(Gravity.CENTER_HORIZONTAL);
+                  TextView title = new TextView(this); title.setText("🐙 ClaudeJem"); title.setTextSize(30); root.addView(title);
+                  status = new TextView(this); status.setTextSize(16); root.addView(status);
+                  Button overlay = new Button(this); overlay.setText("Разрешить показ поверх окон"); overlay.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName())))); root.addView(overlay);
+                  Button access = new Button(this); access.setText("Настроить автоматизацию ИИ"); access.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))); root.addView(access);
+                  Button start = new Button(this); start.setText("Запустить питомцев"); start.setOnClickListener(v -> { if (Settings.canDrawOverlays(this)) startService(new Intent(this, PetOverlayService.class)); else startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName()))); }); root.addView(start);
+                  Button chat = new Button(this); chat.setText("Открыть общий чат"); chat.setOnClickListener(v -> startActivity(new Intent(this, ChatActivity.class))); root.addView(chat);
+                  Button stop = new Button(this); stop.setText("Убрать всех питомцев"); stop.setOnClickListener(v -> stopService(new Intent(this, PetOverlayService.class))); root.addView(stop);
+                  setContentView(root); refresh();
+              }
+              @Override protected void onResume() { super.onResume(); if(status!=null) refresh(); }
+          }
+          EOF
+          cat > app/src/main/java/com/claudejem/PetOverlayService.java <<'EOF'
+          package com.claudejem;
+
+          import android.app.Service;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.os.Build;
+          import android.content.Intent;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.graphics.Typeface;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import java.util.ArrayDeque;
+
+          public class PetOverlayService extends Service {
+              WindowManager wm; WindowManager.LayoutParams petLp, thoughtLp; PetView pet; java.util.ArrayList<PetView> extraPets=new java.util.ArrayList<>(); LinearLayout thought;
+              Handler handler=new Handler(Looper.getMainLooper()); ArrayDeque<Long> taps=new ArrayDeque<>(); long downTime; float downX,downY; int cps=0; boolean menu=false;
+              @Override public void onCreate(){ super.onCreate(); wm=(WindowManager)getSystemService(WINDOW_SERVICE);
+                  if(Build.VERSION.SDK_INT>=26){NotificationChannel ch=new NotificationChannel("claudejem_pet","ClaudeJem",NotificationManager.IMPORTANCE_MIN);((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);}
+                  Notification n=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,"claudejem_pet").setContentTitle("ClaudeJem работает").setContentText("Питомцы отображаются поверх приложений").setSmallIcon(android.R.drawable.sym_def_app_icon).build():new Notification.Builder(this).setContentTitle("ClaudeJem работает").setSmallIcon(android.R.drawable.sym_def_app_icon).build(); startForeground(7,n); showPet(); tick.run(); }
+              private WindowManager.LayoutParams params(int w,int h,int gravity){ return new WindowManager.LayoutParams(w,h,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, android.graphics.PixelFormat.TRANSLUCENT,gravity); }
+              private void showPet(){ pet=new PetView("ClaudeJem"); int s=(int)(92*getResources().getDisplayMetrics().density); petLp=params(s,s,Gravity.RIGHT|Gravity.BOTTOM); petLp.x=8; petLp.y=28; wm.addView(pet,petLp);
+                  String[] names={"GPT","Gemini","DeepSeek"}; for(int i=0;i<names.length;i++){PetView v=new PetView(names[i]);WindowManager.LayoutParams lp=params(s,s,Gravity.RIGHT|Gravity.BOTTOM);lp.x=8;lp.y=28+(i+1)*(s+4);wm.addView(v,lp);extraPets.add(v);}
+                  pet.setOnTouchListener((v,e)->{ if(e.getAction()==MotionEvent.ACTION_DOWN){downX=e.getRawX();downY=e.getRawY();downTime=System.currentTimeMillis();return true;} if(e.getAction()==MotionEvent.ACTION_MOVE){float dx=e.getRawX()-downX,dy=e.getRawY()-downY;if(Math.abs(dx)+Math.abs(dy)>5){petLp.x=Math.max(0,petLp.x-(int)dx);petLp.y=Math.max(0,petLp.y-(int)dy);wm.updateViewLayout(pet,petLp);downX=e.getRawX();downY=e.getRawY();}return true;} if(e.getAction()==MotionEvent.ACTION_UP){if(System.currentTimeMillis()-downTime<250) showMenu();return true;} return true;}); }
+              private void showMenu(){ if(menu){hideMenu();return;} menu=true; LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(12,8,12,8);box.setBackgroundColor(0xEE202027); for(String label:new String[]{"Чат / совет питомцев","Добавить GPT","Добавить Gemini","Добавить DeepSeek","Показать всех","Скрыть мысли","Убрать ClaudeJem"}){TextView t=new TextView(this);t.setText(label);t.setTextColor(0xffffffff);t.setTextSize(15);t.setPadding(14,12,14,12);box.addView(t);t.setOnClickListener(v->{hideMenu();if(label.startsWith("Чат"))startActivity(new Intent(this,ChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));else if(label.startsWith("Добавить")){String who=label.substring(8); ChatActivity.addPet(this,who);startActivity(new Intent(this,ChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}else if(label.equals("Показать всех")){ChatActivity.addPet(this,"GPT");ChatActivity.addPet(this,"Gemini");ChatActivity.addPet(this,"DeepSeek");startActivity(new Intent(this,ChatActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}else if(label.equals("Скрыть мысли"))hideThought();else stopSelf();});} thought=box;thoughtLp=params(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,Gravity.RIGHT|Gravity.BOTTOM);thoughtLp.x=12;thoughtLp.y=150;wm.addView(thought,thoughtLp); }
+              private void hideMenu(){if(thought!=null){try{wm.removeView(thought);}catch(Exception ignored){}thought=null;}menu=false;}
+              private void hideThought(){hideMenu();}
+              private final Runnable tick=new Runnable(){public void run(){long n=System.currentTimeMillis();while(!taps.isEmpty()&&n-taps.peekFirst()>1000)taps.removeFirst();cps=taps.size();if(pet!=null){pet.cps=cps;pet.invalidate();}for(PetView v:extraPets)v.invalidate();handler.postDelayed(this,100);}};
+              @Override public void onDestroy(){handler.removeCallbacksAndMessages(null);hideMenu();if(pet!=null)wm.removeView(pet);for(PetView v:extraPets)try{wm.removeView(v);}catch(Exception ignored){}extraPets.clear();super.onDestroy();}
+              @Override public IBinder onBind(Intent i){return null;}
+              class PetView extends View { Paint p=new Paint();int cps=0;String kind;PetView(String k){super(PetOverlayService.this);kind=k;setLayerType(View.LAYER_TYPE_SOFTWARE,null);} void rect(Canvas c,int color,float l,float t,float r,float b){p.setColor(color);p.setStyle(Paint.Style.FILL);c.drawRect(l,t,r,b,p);} @Override protected void onDraw(Canvas c){float k=Math.min(getWidth(),getHeight())/100f;c.save();c.scale(k,k);int o=0xff52280f,or=0xffff861f,hi=0xffffb65d;int body=kind.equals("GPT")?0xfff2f2f2:kind.equals("DeepSeek")?0xff258edb:kind.equals("Gemini")?0xffd84acb:or;int edge=kind.equals("GPT")?0xff555555:kind.equals("DeepSeek")?0xff104d87:kind.equals("Gemini")?0xff7844a5:o;rect(c,0xdd22222a,8,1,92,16);p.setColor(-1);p.setTextSize(9);p.setTypeface(Typeface.DEFAULT_BOLD);c.drawText((kind.equals("ClaudeJem")?"CPS "+cps:kind),12,12,p);if(kind.equals("Gemini")){p.setColor(0xff42b5ff);android.graphics.Path star=new android.graphics.Path();star.moveTo(50,20);star.lineTo(59,38);star.lineTo(80,40);star.lineTo(64,54);star.lineTo(69,76);star.lineTo(50,64);star.lineTo(31,76);star.lineTo(36,54);star.lineTo(20,40);star.lineTo(41,38);star.close();c.drawPath(star,p);}else if(kind.equals("DeepSeek")){rect(c,edge,18,34,77,69);rect(c,body,22,32,73,65);rect(c,edge,14,44,27,57);rect(c,edge,70,44,86,57);rect(c,edge,24,64,39,84);rect(c,edge,60,64,75,84);}else{int[] x={20,30,40,50,60,70,15,85};for(int a:x){rect(c,edge,a-4,61,a+5,84);rect(c,body,a-2,63,a+3,81);rect(c,edge,a-7,80,a+7,91);rect(c,body,a-5,82,a+5,88);}rect(c,edge,21,19,79,69);rect(c,body,25,17,75,65);rect(c,body,19,27,81,58);rect(c,hi,29,21,43,26);}rect(c,-1,32,34,45,47);rect(c,-1,55,34,68,47);rect(c,0xff292020,38,37,44,45);rect(c,0xff292020,57,37,63,45);rect(c,edge,45,52,55,56);c.restore();}}
+          }
+          EOF
+          cat > app/src/main/java/com/claudejem/ChatActivity.java <<'EOF'
+          package com.claudejem;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.ViewGroup;
+          import android.widget.ArrayAdapter;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.Spinner;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.Arrays;
+          import java.util.HashSet;
+          import java.util.Set;
+
+          public class ChatActivity extends Activity {
+              static final String PREF="claudejem"; LinearLayout messages; EditText input; Spinner target; TextView roster;
+              static void addPet(android.content.Context c,String p){SharedPreferences s=c.getSharedPreferences(PREF,0);Set<String> set=new HashSet<>(s.getStringSet("pets",new HashSet<>(Arrays.asList("ClaudeJem"))));set.add(p);s.edit().putStringSet("pets",set).apply();}
+              static String pkg(String p){if(p.equals("GPT"))return "com.openai.chatgpt";if(p.equals("Gemini")||p.equals("ClaudeJem"))return "com.google.android.apps.bard";if(p.equals("DeepSeek"))return "com.deepseek.chat";return "com.anthropic.claude";}
+              @Override public void onCreate(Bundle b){super.onCreate(b);LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(12,12,12,12);TextView title=new TextView(this);title.setText("🐙 ClaudeJem — общий чат");title.setTextSize(22);root.addView(title);roster=new TextView(this);root.addView(roster);refreshRoster();ScrollView sc=new ScrollView(this);messages=new LinearLayout(this);messages.setOrientation(1);sc.addView(messages);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));target=new Spinner(this);target.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"ClaudeJem","GPT","Gemini","DeepSeek","Всем питомцам (обсуждение)"}));root.addView(target);input=new EditText(this);input.setHint("Напиши сообщение питомцу...");root.addView(input);Button send=new Button(this);send.setText("Отправить");send.setOnClickListener(v->send());root.addView(send);Button add=new Button(this);add.setText("Показать всех питомцев");add.setOnClickListener(v->{addPet(this,"GPT");addPet(this,"Gemini");addPet(this,"DeepSeek");refreshRoster();});root.addView(add);setContentView(root);}
+              void refreshRoster(){Set<String>s=getSharedPreferences(PREF,0).getStringSet("pets",new HashSet<>(Arrays.asList("ClaudeJem")));roster.setText("На экране: "+String.join(" · ",s)+"\nПитомцы добавляются кнопкой или из меню осьминога.");}
+              @Override protected void onResume(){super.onResume();if(messages!=null){String reply=getSharedPreferences(PREF,0).getString("last_visible_reply","");if(reply!=null&&!reply.isEmpty()&&!reply.equals(getPreferences(0).getString("shown_reply",""))){line("Ответ приложения ИИ",reply);getPreferences(0).edit().putString("shown_reply",reply).apply();}}}
+              void line(String who,String text){TextView t=new TextView(this);t.setText(who+": "+text);t.setTextSize(16);t.setPadding(8,10,8,10);messages.addView(t);}
+              void send(){String q=input.getText().toString().trim();if(q.isEmpty())return;String who=String.valueOf(target.getSelectedItem());line("Ты",q);input.setText("");if(who.startsWith("Всем")){line("ClaudeJem","Режим общего обсуждения выбран. Для реальных ответов каждый участник должен быть подключён к своему приложению и поддерживать автоматизацию.");return;}String packageName=pkg(who);getSharedPreferences(PREF,0).edit().putString("pending_prompt",q).putString("pending_provider",who).putBoolean("prompt_sent",false).apply();Intent launch=getPackageManager().getLaunchIntentForPackage(packageName);if(launch==null){line(who,"Приложение не установлено или пакет недоступен: "+packageName);return;}try{startActivity(launch);line("ClaudeJem","Открываю "+who+". Если включена служба специальных возможностей, она попробует вставить вопрос и отправить его.");}catch(Exception e){line(who,"Не удалось запустить приложение.");}}
+          }
+          EOF
+          cat > app/src/main/java/com/claudejem/AiAccessibilityService.java <<'EOF'
+          package com.claudejem;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.content.SharedPreferences;
+          import android.os.Handler;
+          import android.os.Looper;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class AiAccessibilityService extends AccessibilityService {
+              Handler h=new Handler(Looper.getMainLooper()); long lastCapture=0;
+              @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null)return;String pkg=event.getPackageName()==null?"":event.getPackageName().toString();if(!(pkg.contains("bard")||pkg.contains("chatgpt")||pkg.contains("deepseek")||pkg.contains("claude")))return;SharedPreferences prefs=getSharedPreferences(ChatActivity.PREF,0);String prompt=prefs.getString("pending_prompt","");if(!prompt.isEmpty()&&!prefs.getBoolean("prompt_sent",false)){h.postDelayed(()->trySend(prompt),700);}
+                  if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && System.currentTimeMillis()-lastCapture>5000){lastCapture=System.currentTimeMillis();h.postDelayed(()->tryCapture(),4500);}}
+              private void trySend(String prompt){SharedPreferences p=getSharedPreferences(ChatActivity.PREF,0);if(p.getBoolean("prompt_sent",false))return;AccessibilityNodeInfo root=getRootInActiveWindow();if(root==null)return;AccessibilityNodeInfo edit=findEditable(root);if(edit==null)return;android.os.Bundle args=new android.os.Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,prompt);boolean set=edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);if(set){AccessibilityNodeInfo send=findSend(root);if(send!=null){send.performAction(AccessibilityNodeInfo.ACTION_CLICK);p.edit().putBoolean("prompt_sent",true).apply();}}}
+              private AccessibilityNodeInfo findEditable(AccessibilityNodeInfo n){if(n==null)return null;if(n.isEditable())return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo r=findEditable(n.getChild(i));if(r!=null)return r;}return null;}
+              private AccessibilityNodeInfo findSend(AccessibilityNodeInfo n){if(n==null)return null;CharSequence t=n.getText();CharSequence d=n.getContentDescription();String s=((t==null?"":t.toString())+" "+(d==null?"":d.toString())).toLowerCase();if(n.isClickable()&&(s.contains("send")||s.contains("отправ")||s.contains("submit")||s.contains("послать")))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo r=findSend(n.getChild(i));if(r!=null)return r;}return null;}
+              private void tryCapture(){AccessibilityNodeInfo root=getRootInActiveWindow();if(root==null)return;List<String> texts=new ArrayList<>();collect(root,texts);if(texts.isEmpty())return;StringBuilder out=new StringBuilder();for(String s:texts){if(s.length()>25&&s.length()<1200){if(out.length()>0)out.append("\n");out.append(s);}}if(out.length()>0){getSharedPreferences(ChatActivity.PREF,0).edit().putString("last_visible_reply",out.toString()).apply();}}
+              private void collect(AccessibilityNodeInfo n,List<String> out){if(n==null)return;CharSequence t=n.getText();if(t!=null)out.add(t.toString());for(int i=0;i<n.getChildCount();i++)collect(n.getChild(i),out);}
+              @Override public void onInterrupt(){}
+          }
+          EOF
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeJem-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
